@@ -7,4 +7,4 @@ from .sketch_tools import diameter as pulley_diameter
 from . import settle
 
 # Every tool module exposes start() and stop(). Add new tools here.
-COMMANDS = [settle, lighten, pulley, belt, bridging, pulley_diameter, center_distance]
+COMMANDS = [lighten, pulley, belt, bridging, pulley_diameter, center_distance]
