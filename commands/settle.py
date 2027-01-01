@@ -17,15 +17,21 @@ app = adsk.core.Application.get()
 ui = app.userInterface
 
 EVENT_ID = 'FTCTools_Settle'
+# Recomputing in a command, one with no dialog, makes it a single undo step.
+CMD_ID = 'FTCTools_SettleCmd'
 # A recompute after these would be a new change, and wipe the redo history.
 UNDO_CMDS = ('UndoCommand', 'RedoCommand')
 IDLE_CMD = 'SelectCommand'
 
 _handlers = []
+_cmd_handlers = []
 _computed = []   # (feature, [(occurrence, its position when the feature computed)])
 
 
 def start():
+    cmd_def = ui.commandDefinitions.addButtonDefinition(CMD_ID, 'FTCTools recompute', '')
+    _handlers.append((cmd_def.commandCreated, common.on(
+        [], cmd_def.commandCreated, adsk.core.CommandCreatedEventHandler, _created, 'FTCTools recompute')))
     for event, base, fn in (
             (app.registerCustomEvent(EVENT_ID), adsk.core.CustomEventHandler, lambda args: settle()),
             (ui.commandTerminated, adsk.core.ApplicationCommandEventHandler, _command_terminated)):
@@ -35,12 +41,15 @@ def start():
 def stop():
     # commandTerminated is on the UI and outlives the add-in: take it off.
     common.remove_editing(_handlers, EVENT_ID)
+    ui.commandDefinitions.itemById(CMD_ID).deleteMe()
+    _cmd_handlers.clear()
     _computed.clear()
 
 
 def used(feature, entities):
     """Called from a feature's compute: the picks it is being built from. The
     feature needs a 'flip' parameter, which settle rewrites."""
+    _computed[:] = [c for c in _computed if not (c[0].isValid and c[0] == feature)]
     parts = []
     for entity in entities:
         occ = entity.assemblyContext if entity is not None else None
@@ -62,7 +71,7 @@ def _command_terminated(args):
 
 
 def settle():
-    """Recompute the features whose parts aren't where they were built from."""
+    """Run the command if a feature's parts aren't where it was built from."""
     if not _computed:
         return
     design = common.design()
@@ -70,18 +79,30 @@ def settle():
     # features stay listed for the next command.
     if design is None or ui.activeCommand != IDLE_CMD or design.snapshots.hasPendingSnapshot:
         return
+    # Those of other designs wait until theirs is active.
+    _computed[:] = [c for c in _computed if c[0].isValid and (_elsewhere(c[0], design) or _misplaced(*c))]
+    if not all(_elsewhere(feature, design) for feature, _ in _computed):
+        ui.commandDefinitions.itemById(CMD_ID).execute()
+
+
+def _created(args):
+    _cmd_handlers.clear()
+    args.command.isRepeatable = False
+    common.on(_cmd_handlers, args.command.execute, adsk.core.CommandEventHandler, _recompute, 'FTCTools recompute')
+
+
+def _recompute(args):
+    design = common.design()
     done = []   # (feature, positions) already recomputed from
     elsewhere = []
     while _computed:
         feature, parts = _computed.pop(0)
         if not feature.isValid:
             continue
-        if feature.parentComponent.parentDesign != design:
-            elsewhere.append((feature, parts))  # until its design is active
+        if _elsewhere(feature, design):
+            elsewhere.append((feature, parts))
             continue
-        if any(f.isValid and f == feature for f, _ in _computed):
-            continue  # computed again since
-        if feature.timelineObject.isRolledBack or not _moved(parts):
+        if not _misplaced(feature, parts):
             continue
         positions = [position for _, position in parts]
         if any(f == feature and not any(map(_apart, positions, seen)) for f, seen in done):
@@ -92,6 +113,14 @@ def settle():
         flip = feature.parameters.itemById('flip')
         flip.value = flip.value
     _computed.extend(elsewhere)
+
+
+def _elsewhere(feature, design):
+    return feature.parentComponent.parentDesign != design
+
+
+def _misplaced(feature, parts):
+    return not feature.timelineObject.isRolledBack and _moved(parts)
 
 
 def _moved(parts):
