@@ -1,13 +1,18 @@
-"""A second recompute for Belts and Pulleys on parts that constraints move.
+"""Where constrained parts really are, for Belts and Pulleys built on them.
 
 While Fusion recomputes, a part held by assembly constraints still reads at
 its previous position (or where it was inserted, after a sketch edit), so a
-Belt or Pulley picked on one is built in the wrong place, often with no
-warning. Once the command that caused the recompute is done the part reads
-right, so each feature built from a position that has changed since is
-recomputed then. That one sees parts at their final position, also when they
-were moved after the feature in the timeline.
+Belt or Pulley picked on one would be built in the wrong place, often with no
+warning. So they are built from where each part was when Fusion was last idle
+(position), which is right unless the edit moves the part. When it did, they
+are recomputed once, after the command. Parts count as being where they are at
+the end of the timeline, also when they were moved after the feature.
+
+One recompute is all it may take: writing to an early feature makes Fusion
+recompute every later one, 30 s in an assembly of 1250 steps.
 """
+
+import contextlib
 
 import adsk.core
 
@@ -19,113 +24,173 @@ ui = app.userInterface
 EVENT_ID = 'FTCTools_Settle'
 # Recomputing in a command, one with no dialog, makes it a single undo step.
 CMD_ID = 'FTCTools_SettleCmd'
+TITLE = 'FTCTools recompute'
 # A recompute after these would be a new change, and wipe the redo history.
 UNDO_CMDS = ('UndoCommand', 'RedoCommand')
 IDLE_CMD = 'SelectCommand'
 
 _handlers = []
 _cmd_handlers = []
-_computed = []   # (feature, [(occurrence, its position when the feature computed)])
+# Parts are kept by path, the names from the top level down to the part: an
+# occurrence read in a compute can turn into its parent once that is over.
+_computed = []        # (feature, [(path, the position it was built from)])
+_known = {}           # path: position, of every part when Fusion was last idle
+_current = [False]    # _known is of the active design and has its new features' parts
+_building = [False]
 
 
 def start():
-    cmd_def = ui.commandDefinitions.addButtonDefinition(CMD_ID, 'FTCTools recompute', '')
-    _handlers.append((cmd_def.commandCreated, common.on(
-        [], cmd_def.commandCreated, adsk.core.CommandCreatedEventHandler, _created, 'FTCTools recompute')))
+    cmd_def = ui.commandDefinitions.addButtonDefinition(CMD_ID, TITLE, '')
     for event, base, fn in (
+            (cmd_def.commandCreated, adsk.core.CommandCreatedEventHandler, _created),
             (app.registerCustomEvent(EVENT_ID), adsk.core.CustomEventHandler, lambda args: settle()),
+            (app.documentActivated, adsk.core.DocumentEventHandler, _document_activated),
             (ui.commandTerminated, adsk.core.ApplicationCommandEventHandler, _command_terminated)):
-        _handlers.append((event, common.on([], event, base, fn, 'FTCTools recompute')))
+        _handlers.append((event, common.on([], event, base, fn, TITLE)))
+    app.fireCustomEvent(EVENT_ID)
 
 
 def stop():
-    # commandTerminated is on the UI and outlives the add-in: take it off.
+    # These events are on the app and outlive the add-in: take them off.
     common.remove_editing(_handlers, EVENT_ID)
     ui.commandDefinitions.itemById(CMD_ID).deleteMe()
     _cmd_handlers.clear()
     _computed.clear()
+    _known.clear()
+    _current[0] = False
 
 
-def used(feature, entities):
-    """Called from a feature's compute: the picks it is being built from. The
-    feature needs a 'flip' parameter, which settle rewrites."""
-    _computed[:] = [c for c in _computed if not (c[0].isValid and c[0] == feature)]
-    parts = []
+# ------------------------------------------------------- used by the features
+
+def position(occ):
+    """occ.transform2, or while a feature recomputes, where occ really is."""
+    known = _find(_path(occ)) if _building[0] else None
+    return known.copy() if known is not None else occ.transform2
+
+
+@contextlib.contextmanager
+def building(feature, entities):
+    """Around the placement in a feature's compute; entities are its picks. The
+    feature needs a 'flip' parameter, which _recompute rewrites."""
+    _building[0] = True
+    try:
+        _computed[:] = [c for c in _computed if not (c[0].isValid and c[0] == feature)]
+        parts = [(_path(occ), position(occ).asArray()) for occ in _occurrences(entities)]
+        if parts:
+            _computed.append((feature, parts))
+        yield
+    finally:
+        _building[0] = False
+
+
+def created():
+    """After a feature is made: its parts may be newer than _known."""
+    _current[0] = False
+
+
+def _occurrences(entities):
     for entity in entities:
         occ = entity.assemblyContext if entity is not None else None
         while occ is not None:
-            parts.append((occ, occ.transform2.asArray()))
+            yield occ
             occ = occ.assemblyContext
-    if parts:
-        _computed.append((feature, parts))
 
 
-def _command_terminated(args):
-    if not _computed:
-        return
-    if args.commandId in UNDO_CMDS:
-        _computed.clear()
-        return
-    # Not from here: the command is still finishing.
+def _path(occ):
+    names = []
+    while occ is not None:
+        names.insert(0, occ.name)
+        occ = occ.assemblyContext
+    return tuple(names)
+
+
+def _find(path):
+    """The part's position in _known. One that was moved into another component
+    later in the timeline has another path there, with the same end."""
+    if path in _known:
+        return _known[path]
+    for i in range(1, len(path)):
+        found = [p for p in _known if p[i - len(path):] == path[i:]]
+        if found:
+            return _known[found[0]] if len(found) == 1 else None
+    return None
+
+
+# ------------------------------------------------------------ after a command
+
+def _document_activated(args):
+    _known.clear()
+    _current[0] = False
     app.fireCustomEvent(EVENT_ID)
 
 
+def _command_terminated(args):
+    undo = args.commandId in UNDO_CMDS
+    if undo:
+        _computed.clear()
+    if undo or _computed or not _current[0]:
+        # Not from here: the command is still finishing.
+        app.fireCustomEvent(EVENT_ID)
+
+
 def settle():
-    """Run the command if a feature's parts aren't where it was built from."""
-    if not _computed:
-        return
+    """Note where the parts are, and run the command if a feature was built
+    from somewhere else."""
     design = common.design()
-    # Another command is running, or a part is dragged but not captured: the
-    # features stay listed for the next command.
-    if design is None or ui.activeCommand != IDLE_CMD or design.snapshots.hasPendingSnapshot:
+    # Another command is running, a part is dragged but not captured, or the
+    # timeline is rolled back (also while a sketch is edited): the features
+    # stay listed for the next command.
+    if (design is None or ui.activeCommand != IDLE_CMD or design.snapshots.hasPendingSnapshot
+            or design.timeline.markerPosition != design.timeline.count):
         return
-    # Those of other designs wait until theirs is active.
-    _computed[:] = [c for c in _computed if c[0].isValid and (_elsewhere(c[0], design) or _misplaced(*c))]
-    if not all(_elsewhere(feature, design) for feature, _ in _computed):
+    _known.clear()
+    _known.update(_parts(design.rootComponent.occurrences))
+    _current[0] = True
+    if any(_misplaced(parts) for _, parts in _listed(design)):
         ui.commandDefinitions.itemById(CMD_ID).execute()
+    else:
+        _forget(design)
+
+
+def _parts(occurrences, parent=()):
+    for occ in occurrences:
+        path = parent + (occ.name,)
+        yield path, occ.transform2
+        yield from _parts(occ.childOccurrences, path)
+
+
+def _listed(design):
+    """The listed features of this design. Another open design's wait until
+    it is active."""
+    return [c for c in _computed if c[0].isValid and c[0].parentComponent.parentDesign == design]
+
+
+def _forget(design):
+    _computed[:] = [c for c in _computed if c[0].isValid and c[0].parentComponent.parentDesign != design]
+
+
+def _misplaced(parts):
+    for path, used in parts:
+        now = _find(path)
+        if now is not None and any(abs(a - b) > 1e-6 for a, b in zip(now.asArray(), used)):
+            return True
+    return False
 
 
 def _created(args):
     _cmd_handlers.clear()
     args.command.isRepeatable = False
-    common.on(_cmd_handlers, args.command.execute, adsk.core.CommandEventHandler, _recompute, 'FTCTools recompute')
+    common.on(_cmd_handlers, args.command.execute, adsk.core.CommandEventHandler, _recompute, TITLE)
 
 
 def _recompute(args):
     design = common.design()
-    done = []   # (feature, positions) already recomputed from
-    elsewhere = []
-    while _computed:
-        feature, parts = _computed.pop(0)
-        if not feature.isValid:
-            continue
-        if _elsewhere(feature, design):
-            elsewhere.append((feature, parts))
-            continue
-        if not _misplaced(feature, parts):
-            continue
-        positions = [position for _, position in parts]
-        if any(f == feature and not any(map(_apart, positions, seen)) for f, seen in done):
-            continue  # recomputing didn't change what it sees
-        done.append((feature, positions))
-        # Writing a parameter, even its own value, recomputes only this
-        # feature; its compute lists it here again (used).
-        flip = feature.parameters.itemById('flip')
-        flip.value = flip.value
-    _computed.extend(elsewhere)
-
-
-def _elsewhere(feature, design):
-    return feature.parentComponent.parentDesign != design
-
-
-def _misplaced(feature, parts):
-    return not feature.timelineObject.isRolledBack and _moved(parts)
-
-
-def _moved(parts):
-    return any(occ.isValid and _apart(occ.transform2.asArray(), position) for occ, position in parts)
-
-
-def _apart(one, two):
-    return any(abs(a - b) > 1e-6 for a, b in zip(one, two))
+    waiting = [feature for feature, parts in _listed(design) if _misplaced(parts)]
+    _forget(design)
+    # In timeline order: writing a parameter, even its own value, recomputes
+    # the feature and usually the ones after it, which are then listed again.
+    for feature in sorted(waiting, key=lambda f: f.timelineObject.index):
+        if not any(feature == f for f, _ in _computed):
+            flip = feature.parameters.itemById('flip')
+            flip.value = flip.value
+    _forget(design)

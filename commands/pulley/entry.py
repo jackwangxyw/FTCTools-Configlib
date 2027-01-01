@@ -527,6 +527,7 @@ def _create_feature(v, parent, solid):
         feature = comp.features.customFeatures.add(cf_input)
     finally:
         _creating[0] = False
+    settle.created()
     feature.name = title
     return feature
 
@@ -696,8 +697,8 @@ def _compute(args):
     try:
         base = next(f for f in feature.features if f.objectType == adsk.fusion.BaseFeature.classType())
         center, plane = _dependencies(feature)
-        settle.used(feature, (center, plane))
-        _, frame = _placement(center, plane, feature)
+        with settle.building(feature, (center, plane)):
+            _, frame = _placement(center, plane, feature)
         _follow_circle(feature, center)
         o = _feature_options(feature)
         solid = _solid(o, frame)
@@ -882,9 +883,9 @@ def _space(entity, feature=None, other=None):
     if outer is None:
         return _owner(native), leaf, []
     parent = outer.assemblyContext
-    steps = [leaf.transform2]   # to root
+    steps = [settle.position(leaf)]   # to root
     if parent is not None:
-        to_parent = parent.transform2.copy()
+        to_parent = settle.position(parent).copy()
         to_parent.invert()
         steps.append(to_parent)
     return (parent.component if parent is not None else _design().rootComponent), parent, steps
@@ -970,11 +971,11 @@ def _plane_in(plane, comp, comp_occ):
         return geom
     # Different components: go through root space.
     if plane.assemblyContext:
-        geom.transformBy(plane.assemblyContext.transform2)
+        geom.transformBy(settle.position(plane.assemblyContext))
     elif owner != _design().rootComponent:
         raise PulleyError('Pick the plane in the assembly, not inside another component.')
     if comp_occ is not None:
-        to_comp = comp_occ.transform2.copy()
+        to_comp = settle.position(comp_occ).copy()
         to_comp.invert()
         geom.transformBy(to_comp)
     return geom

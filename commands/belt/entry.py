@@ -607,6 +607,7 @@ def _create_feature(v, parent, solid, look):
         feature = comp.features.customFeatures.add(cf_input)
     finally:
         _creating[0] = False
+    settle.created()
     feature.name = title
     return feature
 
@@ -753,11 +754,11 @@ def _compute(args):
     try:
         base = next(f for f in feature.features if f.objectType == adsk.fusion.BaseFeature.classType())
         deps = _dependencies(feature)
-        settle.used(feature, _center_and_plane(deps['center'], deps.get('plane'))
-                    + _center_and_plane(deps.get('toward'), None))
         _follow_circles(feature, deps)
         v = _feature_values(feature)
-        _, frame, phase, dist = _placement(deps['center'], deps.get('plane'), deps.get('toward'), v['flip'], feature)
+        with settle.building(feature, _center_and_plane(deps['center'], deps.get('plane'))
+                             + _center_and_plane(deps.get('toward'), None)):
+            _, frame, phase, dist = _placement(deps['center'], deps.get('plane'), deps.get('toward'), v['flip'], feature)
         p = feature.parameters
         o = {'profile': v['profile'], 'belt_teeth': v['belt_teeth'], 'teeth1': v['teeth1'], 'teeth2': v['teeth2'],
              'width': p.itemById('width').value, 'offset': p.itemById('offset').value, 'phase': phase}
@@ -913,11 +914,11 @@ def _point_in(entity, comp, comp_occ):
         return p
     p = p.copy()
     if entity.assemblyContext:
-        p.transformBy(entity.assemblyContext.transform2)
+        p.transformBy(settle.position(entity.assemblyContext))
     elif owner != _design().rootComponent:
         raise PulleyError('Pick pulley 2 in the assembly, not inside another component.')
     if comp_occ is not None:
-        to_comp = comp_occ.transform2.copy()
+        to_comp = settle.position(comp_occ).copy()
         to_comp.invert()
         p.transformBy(to_comp)
     return p
