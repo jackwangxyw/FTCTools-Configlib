@@ -18,7 +18,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-from .. import links, panel
+from .. import links, panel, settle
 from ..pulley import entry as pulley_entry
 from ..pulley import profiles
 from ..pulley.profiles import PulleyError
@@ -56,7 +56,8 @@ COUNTS = [('belt_teeth', 'BeltTeeth', 'Belt teeth', 20, 2000, 150),
           ('teeth1', 'Pulley1Teeth', 'Pulley 1 teeth', 6, 400, 20),
           ('teeth2', 'Pulley2Teeth', 'Pulley 2 teeth', 6, 400, 40)]
 PROFILE_KEYS = [k for k, _, _ in profiles.PROFILES]
-DEFAULTS = dict([(s[0], s[3]) for s in SIZES] + [(c[0], c[5]) for c in COUNTS] + [('profile', 'gt2_2'), ('flip', False)])
+DEFAULTS = dict([(s[0], s[3]) for s in SIZES] + [(c[0], c[5]) for c in COUNTS]
+                + [('profile', 'gt2_2'), ('flip', False), ('tolerance', '0 mm')])
 
 _handlers = []
 _feature_def = None
@@ -161,6 +162,12 @@ def _build_inputs(cmd, values):
     for input_id, _, label, _ in SIZES:
         inputs.addValueInput(input_id, label, units, adsk.core.ValueInput.createByString(values[input_id]))
     inputs.itemById('offset').tooltip = 'Distance from the plane to the belt, e.g. a pulley flange thickness.'
+    # Only for pulleys with no center distance between them (_has_own_tolerance).
+    tolerance = inputs.addValueInput('tolerance', 'Tolerance', units, adsk.core.ValueInput.createByString(values['tolerance']))
+    tolerance.tooltip = 'How much farther apart the pulleys are than the belt\'s exact fit, e.g. for belt stretch.'
+    tolerance.isVisible = False
+    if not tolerance.isValidExpression:  # saved in a design with other parameters
+        tolerance.expression = DEFAULTS['tolerance']
     inputs.addBoolValueInput('flip', 'Flip direction', True, '', bool(values['flip']))
     inputs.addTextBoxCommandInput('cc', 'Center distance', '', 1, True)
     inputs.addTextBoxCommandInput('status', 'Status', '', 4, True).isVisible = False
@@ -215,6 +222,10 @@ def _read_inputs(inputs):
         v[s[0]] = inputs.itemById(s[0]).expression
     for c in COUNTS:
         v[c[0]] = inputs.itemById(c[0]).value
+    tolerance = inputs.itemById('tolerance')
+    applies = _has_own_tolerance(v)
+    v['tolerance'] = tolerance.expression if applies else DEFAULTS['tolerance']
+    v['own_tolerance'] = tolerance.value if applies and tolerance.isValidExpression else 0.0
     v['links'] = _links(v)
     v['follow'] = _follow_ends(v)
     return v
@@ -269,7 +280,7 @@ def _nearest(v):
     _, _, _, dist = _placement(v['center'], v['plane'], v['toward'], v['flip'])
     if dist is None:
         raise PulleyError('Pick pulley 2.')
-    return body.nearest_teeth(v['profile'], dist - _tolerance(v['center'], v['toward']), v['teeth1'], v['teeth2'])
+    return body.nearest_teeth(v['profile'], dist - _tolerance(v['center'], v['toward'], v['own_tolerance']), v['teeth1'], v['teeth2'])
 
 
 def _auto_solve(v):
@@ -292,6 +303,8 @@ def _validate(args):
     w = inputs.itemById('width')
     off = inputs.itemById('offset')
     ok = ok and w.isValidExpression and w.value > 0 and off.isValidExpression
+    tolerance = inputs.itemById('tolerance')
+    ok = ok and (tolerance.isValidExpression or not tolerance.isVisible)
     args.areInputsValid = ok
     if not ok:
         _clear_overlay()
@@ -383,7 +396,7 @@ def _input_changed(args):
     if _edit.get('populating'):
         return
     inputs = args.input.parentCommand.commandInputs
-    if args.input.id in ('profile', 'teeth1', 'teeth2', 'flip'):
+    if args.input.id in ('profile', 'teeth1', 'teeth2', 'flip', 'tolerance'):
         # A nearest-fit belt count stays the nearest fit.
         v = _read_inputs(inputs)
         if v['belt_teeth'] == _auto[0] and 'belt_teeth' not in _sources(v):
@@ -452,7 +465,7 @@ def _show_status(inputs, v):
         dist = _placement(v['center'], v['plane'], v['toward'], v['flip'])[3]
         if dist is not None:
             gap = (body.center_distance(v['profile'], v['belt_teeth'], v['teeth1'], v['teeth2'])
-                   + _tolerance(v['center'], v['toward']) - dist)
+                   + _tolerance(v['center'], v['toward'], v['own_tolerance']) - dist)
             if abs(gap) > FIT_TOLERANCE:
                 lines.append('%s off P2' % um.formatInternalValue(abs(gap), um.defaultLengthUnits, True))
             if _auto_solve(v):
@@ -480,6 +493,7 @@ def _draw_preview(inputs):
     _clear_overlay()
     v = _read_inputs(inputs)
     _show_center_distance(inputs, v)
+    inputs.itemById('tolerance').isVisible = _has_own_tolerance(v)
     _show_status(inputs, v)
     try:
         comp, frame, phase, _ = _placement(v['center'], v['plane'], v['toward'], v['flip'], _edit.get('feature'))
@@ -574,6 +588,7 @@ def _create_feature(v, parent, solid, look):
     cf_input = comp.features.customFeatures.createInput(_feature_def)
     for input_id, name, _, _ in SIZES:
         cf_input.addCustomParameter(input_id, name, adsk.core.ValueInput.createByString(v[input_id]), units, True)
+    cf_input.addCustomParameter('tolerance', 'Tolerance', adsk.core.ValueInput.createByString(v['tolerance']), units, True)
     followed = v.get('links', {})
     for input_id, name, _, _, _, _ in COUNTS:
         value = (adsk.core.ValueInput.createByString(followed[input_id]) if input_id in followed
@@ -616,6 +631,9 @@ def _feature_values(feature):
         v[input_id] = p.itemById(input_id).expression
     for input_id, _, _, _, _, _ in COUNTS:
         v[input_id] = int(round(p.itemById(input_id).value))
+    tolerance = links.param(feature, 'tolerance')
+    v['tolerance'] = tolerance.expression if tolerance is not None else DEFAULTS['tolerance']
+    v['own_tolerance'] = tolerance.value if tolerance is not None else 0.0
     return v
 
 
@@ -692,6 +710,9 @@ def _edit_execute(args):
         p.itemById(input_id).expression = v[input_id]
     for input_id, _, _, _, _, _ in COUNTS:
         p.itemById(input_id).expression = v['links'].get(input_id, str(int(v[input_id])))
+    tolerance = links.param(feature, 'tolerance')
+    if tolerance is not None:  # older belts don't have it
+        tolerance.expression = v['tolerance']
     p.itemById('profile').value = PROFILE_KEYS.index(v['profile'])
     p.itemById('flip').value = 1 if v['flip'] else 0
     auto = links.param(feature, 'auto')
@@ -732,6 +753,8 @@ def _compute(args):
     try:
         base = next(f for f in feature.features if f.objectType == adsk.fusion.BaseFeature.classType())
         deps = _dependencies(feature)
+        settle.used(feature, _center_and_plane(deps['center'], deps.get('plane'))
+                    + _center_and_plane(deps.get('toward'), None))
         _follow_circles(feature, deps)
         v = _feature_values(feature)
         _, frame, phase, dist = _placement(deps['center'], deps.get('plane'), deps.get('toward'), v['flip'], feature)
@@ -740,7 +763,7 @@ def _compute(args):
              'width': p.itemById('width').value, 'offset': p.itemById('offset').value, 'phase': phase}
         auto = links.param(feature, 'auto')
         # Pulley 2 is meant to sit the center distance's tolerance off the fit.
-        fit = dist - _tolerance(deps['center'], deps.get('toward')) if dist is not None else None
+        fit = dist - _tolerance(deps['center'], deps.get('toward'), v['own_tolerance']) if dist is not None else None
         if auto is not None and auto.value > 0.5 and dist is not None:
             o['belt_teeth'] = body.nearest_teeth(v['profile'], fit, v['teeth1'], v['teeth2'])
             if o['belt_teeth'] != v['belt_teeth']:
@@ -852,11 +875,28 @@ def _center_and_plane(center, plane):
     return center, plane
 
 
-def _tolerance(center, toward):
-    """The tolerance of the center distance dimensioned between the two
-    pulleys, cm: pulley 2 is meant to be that far off where the belt fits."""
-    found = center_distance.between(_center_and_plane(center, None)[0], _center_and_plane(toward, None)[0])
-    tol = center_distance.tolerance(found[0]) if found else None
+def _center_distance(center, toward):
+    """The center distance dimensioned between the two pulleys (see
+    center_distance.between), or None."""
+    return center_distance.between(_center_and_plane(center, None)[0], _center_and_plane(toward, None)[0])
+
+
+def _has_own_tolerance(v):
+    """Whether the dialog's belt uses its own tolerance: only without a center
+    distance between the pulleys, which has one. Older belts can't store it."""
+    feature = _edit.get('feature')
+    return (v['toward'] is not None and _center_distance(v['center'], v['toward']) is None
+            and (feature is None or links.param(feature, 'tolerance') is not None))
+
+
+def _tolerance(center, toward, own):
+    """How far off the belt's fit pulley 2 is meant to be, cm: the tolerance
+    of the center distance dimensioned between the two pulleys, or the belt's
+    own when there is none."""
+    found = _center_distance(center, toward)
+    if found is None:
+        return own
+    tol = center_distance.tolerance(found[0])
     return tol.value if tol else 0.0
 
 

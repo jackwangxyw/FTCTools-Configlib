@@ -16,7 +16,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-from .. import links, panel
+from .. import links, panel, settle
 from ..sketch_tools import common as sketch_common
 from ..lighten.geometry import body_edges
 from . import body, profiles
@@ -696,6 +696,7 @@ def _compute(args):
     try:
         base = next(f for f in feature.features if f.objectType == adsk.fusion.BaseFeature.classType())
         center, plane = _dependencies(feature)
+        settle.used(feature, (center, plane))
         _, frame = _placement(center, plane, feature)
         _follow_circle(feature, center)
         o = _feature_options(feature)
