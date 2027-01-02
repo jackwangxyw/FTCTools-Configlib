@@ -25,7 +25,7 @@ Parametric tools for FTC robot design in Autodesk Fusion. Part of the [Configlib
 
 ## Install
 
-Download `FTCTools-0.3.0.zip` from the [releases page](https://github.com/jackwangxyw/FTCTools/releases) and unzip it. The file works for both Windows and Mac. After downloading and unzipping, you can either:
+Download `FTCTools-1.0.0.zip` from the [releases page](https://github.com/jackwangxyw/FTCTools/releases) and unzip it. The file works for both Windows and Mac. After downloading and unzipping, you can either:
 
 - **Link it from Fusion.** Open Scripts and Add-Ins (Shift+S), click the + next to Add-Ins, and pick the `FTCTools` folder. Keep the folder somewhere it won't get deleted, since Fusion loads it from there.
 - **Or move it into Fusion's add-in folder**, and restart Fusion:
@@ -85,9 +85,10 @@ A closed timing belt around two pulleys or standalone as its own component.
 
 - **Pulley 1**: a Pulley, or a center picked the same way as for Pulley (sketch point or circle, circular edge or face, or a point with a plane). Click anywhere on a pulley generated with the pulley tool and it selects that pulley, copies its profile, tooth count and side, and sets an offset that centers the belt on its teeth.
 - **Pulley 2**: optional, a Pulley or a center to point the belt toward. Without it the belt runs along the plane's x axis.
+- **Plane**: Allows you to choose the plane you want to have the belt generated on for when you're referencing a mastersketch.
 - **Belt teeth**, **Pulley 1 teeth**, **Pulley 2 teeth**: the center distance is built from these and is shown in the dialog. 
 - **Width**: The width of the belt, duh. Changing it re-centers the belt on pulley 1.
-- **Offset**: from the plane, e.g. a flange thickness
+- **Offset**: from the plane, e.g. a flange thickness/pulley tolerance.
 - **Flip direction**: pretty self explanatory
 
 What it fills in depends on what you pick:
@@ -167,4 +168,4 @@ To work on the code, link the repo folder itself in Scripts and Add-Ins instead 
 
 ## Bugs
 
-This is beta software. If something breaks, please open a GitHub issue with the error message and what you clicked.
+If something breaks, please open a GitHub issue with the error message and what you clicked.
