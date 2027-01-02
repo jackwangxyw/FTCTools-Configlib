@@ -697,7 +697,7 @@ def _compute(args):
     try:
         base = next(f for f in feature.features if f.objectType == adsk.fusion.BaseFeature.classType())
         center, plane = _dependencies(feature)
-        with settle.building(feature, (center, plane)):
+        with settle.building(feature):
             _, frame = _placement(center, plane, feature)
         _follow_circle(feature, center)
         o = _feature_options(feature)

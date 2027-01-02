@@ -223,7 +223,7 @@ def _read_inputs(inputs):
     for c in COUNTS:
         v[c[0]] = inputs.itemById(c[0]).value
     tolerance = inputs.itemById('tolerance')
-    applies = _has_own_tolerance(v)
+    applies = v['has_own_tolerance'] = _has_own_tolerance(v)
     v['tolerance'] = tolerance.expression if applies else DEFAULTS['tolerance']
     v['own_tolerance'] = tolerance.value if applies and tolerance.isValidExpression else 0.0
     v['links'] = _links(v)
@@ -493,7 +493,7 @@ def _draw_preview(inputs):
     _clear_overlay()
     v = _read_inputs(inputs)
     _show_center_distance(inputs, v)
-    inputs.itemById('tolerance').isVisible = _has_own_tolerance(v)
+    inputs.itemById('tolerance').isVisible = v['has_own_tolerance']
     _show_status(inputs, v)
     try:
         comp, frame, phase, _ = _placement(v['center'], v['plane'], v['toward'], v['flip'], _edit.get('feature'))
@@ -756,14 +756,13 @@ def _compute(args):
         deps = _dependencies(feature)
         _follow_circles(feature, deps)
         v = _feature_values(feature)
-        with settle.building(feature, _center_and_plane(deps['center'], deps.get('plane'))
-                             + _center_and_plane(deps.get('toward'), None)):
+        with settle.building(feature):
             _, frame, phase, dist = _placement(deps['center'], deps.get('plane'), deps.get('toward'), v['flip'], feature)
         p = feature.parameters
         o = {'profile': v['profile'], 'belt_teeth': v['belt_teeth'], 'teeth1': v['teeth1'], 'teeth2': v['teeth2'],
              'width': p.itemById('width').value, 'offset': p.itemById('offset').value, 'phase': phase}
         auto = links.param(feature, 'auto')
-        # Pulley 2 is meant to sit the center distance's tolerance off the fit.
+        # Pulley 2 is meant to sit the tolerance off the fit.
         fit = dist - _tolerance(deps['center'], deps.get('toward'), v['own_tolerance']) if dist is not None else None
         if auto is not None and auto.value > 0.5 and dist is not None:
             o['belt_teeth'] = body.nearest_teeth(v['profile'], fit, v['teeth1'], v['teeth2'])
@@ -886,8 +885,11 @@ def _has_own_tolerance(v):
     """Whether the dialog's belt uses its own tolerance: only without a center
     distance between the pulleys, which has one. Older belts can't store it."""
     feature = _edit.get('feature')
-    return (v['toward'] is not None and _center_distance(v['center'], v['toward']) is None
-            and (feature is None or links.param(feature, 'tolerance') is not None))
+    try:
+        return (v['toward'] is not None and _center_distance(v['center'], v['toward']) is None
+                and (feature is None or links.param(feature, 'tolerance') is not None))
+    except PulleyError:  # a picked Pulley lost its center: _placement says so on OK
+        return False
 
 
 def _tolerance(center, toward, own):

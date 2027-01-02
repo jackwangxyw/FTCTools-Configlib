@@ -15,6 +15,7 @@ recompute every later one, 30 s in an assembly of 1250 steps.
 import contextlib
 
 import adsk.core
+import adsk.fusion
 
 from .sketch_tools import common
 
@@ -36,7 +37,8 @@ _cmd_handlers = []
 _computed = []        # (feature, [(path, the position it was built from)])
 _known = {}           # path: position, of every part when Fusion was last idle
 _current = [False]    # _known is of the active design and has its new features' parts
-_building = [False]
+_known_in = [None]    # the design _known is of
+_building = [None]    # while a feature recomputes: the (path, position) pairs it has read
 
 
 def start():
@@ -57,43 +59,49 @@ def stop():
     _cmd_handlers.clear()
     _computed.clear()
     _known.clear()
+    _known_in[0] = None
     _current[0] = False
 
 
 # ------------------------------------------------------- used by the features
 
 def position(occ):
-    """occ.transform2, or while a feature recomputes, where occ really is."""
-    known = _find(_path(occ)) if _building[0] else None
-    return known.copy() if known is not None else occ.transform2
+    """occ.transform2, or while a feature recomputes, where occ really is.
+    Copy it before changing it."""
+    if _building[0] is None:
+        return occ.transform2
+    path = _path(occ)
+    known = _find(path)
+    if known is None:
+        known = occ.transform2
+        if any(p[-1] == path[-1] for p in _known):
+            app.log('%s: can\'t tell which part %s is now, so a Belt or Pulley on it may be '
+                    'in the wrong place.' % (TITLE, ' > '.join(path)))
+    _building[0].append((path, known.asArray()))
+    return known
 
 
 @contextlib.contextmanager
-def building(feature, entities):
-    """Around the placement in a feature's compute; entities are its picks. The
-    feature needs a 'flip' parameter, which _recompute rewrites."""
-    _building[0] = True
+def building(feature):
+    """Around the placement in a feature's compute. The feature needs a 'flip'
+    parameter, which _recompute rewrites."""
+    if feature.parentComponent.parentDesign != _known_in[0]:
+        # Another open design's: its parts can have the same names.
+        _known.clear()
+        _current[0] = False
+    parts = _building[0] = []
     try:
-        _computed[:] = [c for c in _computed if not (c[0].isValid and c[0] == feature)]
-        parts = [(_path(occ), position(occ).asArray()) for occ in _occurrences(entities)]
-        if parts:
-            _computed.append((feature, parts))
         yield
     finally:
-        _building[0] = False
+        _building[0] = None
+        _computed[:] = [c for c in _computed if not (c[0].isValid and c[0] == feature)]
+        if parts:
+            _computed.append((feature, parts))
 
 
 def created():
     """After a feature is made: its parts may be newer than _known."""
     _current[0] = False
-
-
-def _occurrences(entities):
-    for entity in entities:
-        occ = entity.assemblyContext if entity is not None else None
-        while occ is not None:
-            yield occ
-            occ = occ.assemblyContext
 
 
 def _path(occ):
@@ -109,7 +117,7 @@ def _find(path):
     later in the timeline has another path there, with the same end."""
     if path in _known:
         return _known[path]
-    for i in range(1, len(path)):
+    for i in range(len(path)):
         found = [p for p in _known if p[i - len(path):] == path[i:]]
         if found:
             return _known[found[0]] if len(found) == 1 else None
@@ -139,12 +147,15 @@ def settle():
     design = common.design()
     # Another command is running, a part is dragged but not captured, or the
     # timeline is rolled back (also while a sketch is edited): the features
-    # stay listed for the next command.
-    if (design is None or ui.activeCommand != IDLE_CMD or design.snapshots.hasPendingSnapshot
+    # stay listed for the next command. A direct modeling design has no
+    # timeline and never recomputes.
+    if (design is None or design.designType != adsk.fusion.DesignTypes.ParametricDesignType
+            or ui.activeCommand != IDLE_CMD or design.snapshots.hasPendingSnapshot
             or design.timeline.markerPosition != design.timeline.count):
         return
     _known.clear()
     _known.update(_parts(design.rootComponent.occurrences))
+    _known_in[0] = design
     _current[0] = True
     if any(_misplaced(parts) for _, parts in _listed(design)):
         ui.commandDefinitions.itemById(CMD_ID).execute()
@@ -189,8 +200,18 @@ def _recompute(args):
     _forget(design)
     # In timeline order: writing a parameter, even its own value, recomputes
     # the feature and usually the ones after it, which are then listed again.
-    for feature in sorted(waiting, key=lambda f: f.timelineObject.index):
+    for feature in sorted(waiting, key=_order):
         if not any(feature == f for f, _ in _computed):
             flip = feature.parameters.itemById('flip')
             flip.value = flip.value
     _forget(design)
+
+
+def _order(feature):
+    """Where the feature is in the timeline. Reading the index of an item in a
+    collapsed group raises (the documentation says it is -1)."""
+    item = feature.timelineObject
+    group = item.parentGroup
+    if group is None or not group.isCollapsed:
+        return item.index, 0
+    return group.index, next(i for i in range(group.count) if group.item(i).entity == feature)
