@@ -89,7 +89,7 @@ A closed timing belt around two pulleys or standalone as its own component.
 - **Belt teeth**, **Pulley 1 teeth**, **Pulley 2 teeth**: the center distance is built from these and is shown in the dialog. 
 - **Width**: The width of the belt, duh. Changing it re-centers the belt on pulley 1.
 - **Offset**: from the plane, e.g. a flange thickness/pulley tolerance.
-- **Tolerance**: extra center distance for belt stretch. Only shows when there's no Center Distance between the two pulleys, since that has its own. Belts made before 1.0.0 don't have it; delete and recreate them to add it.
+- **Tolerance**: extra center distance for belt stretch. Only shows when there's no Center Distance between the two pulleys, since that has its own.
 - **Flip direction**: pretty self explanatory
 
 What it fills in depends on what you pick:
